@@ -1,0 +1,23 @@
+---
+namespace: rhpds
+name: dil_camel3_workshop
+version: 1.0.0
+readme: README.md
+authors:
+- Red Hat Partner Demo Platform <https://github.com/rhpds>
+description: Workload for the "Day in the Life Camel" workshop on OpenShift
+license:
+- GPL-2.0-or-later
+tags:
+- openshift
+- workshop
+- camel
+repository: https://github.com/rhpds/dil-camel3-workshop
+documentation: https://github.com/rhpds/dil-camel3-workshop
+homepage: https://github.com/rhpds/dil-camel3-workshop
+issues: https://github.com/rhpds/dil-camel3-workshop/issues
+build_ignore:
+- .git
+- .github
+- .yamllint
+- .gitignore

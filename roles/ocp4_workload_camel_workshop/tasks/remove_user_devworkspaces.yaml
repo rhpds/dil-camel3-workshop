@@ -1,0 +1,17 @@
+---
+- name: Collect DevWorkspaces
+  kubernetes.core.k8s_info:
+    api_version: workspace.devfile.io/v1alpha2
+    kind: DevWorkspace
+  register: r_dw_list
+  failed_when: false
+
+- name: Delete DevWorkspaces
+  kubernetes.core.k8s:
+    state: absent
+    api_version: workspace.devfile.io/v1alpha2
+    kind: DevWorkspace
+    name: '{{ item.metadata.name }}'
+    namespace: '{{ item.metadata.namespace }}'
+  loop: '{{ r_dw_list.resources | default([]) }}'
+  failed_when: false

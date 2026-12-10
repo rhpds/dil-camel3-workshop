@@ -1,0 +1,81 @@
+---
+- name: Detect if num_users is already defined
+  ansible.builtin.set_fact:
+    _ocp4_workload_camel_workshop_num_users_needs_detection: true
+  when: num_users is not defined
+
+- name: Get htpasswd secret (only if num_users is undefined)
+  kubernetes.core.k8s_info:
+    kind: Secret
+    name: htpasswd
+    namespace: openshift-config
+  register: htpasswd_secret
+  when: _ocp4_workload_camel_workshop_num_users_needs_detection | default(false)
+  failed_when: false
+
+- name: Decode htpasswd secret and count users
+  ansible.builtin.set_fact:
+    num_users: >-
+      {{ htpasswd_secret.resources[0].data.htpasswd | b64decode | regex_findall('user') | length }}
+  when:
+    - _ocp4_workload_camel_workshop_num_users_needs_detection | default(false)
+    - htpasswd_secret.resources | default([]) | length > 0
+
+- name: Fall back to a single user when the htpasswd secret is gone
+  ansible.builtin.set_fact:
+    num_users: 1
+  when: num_users is not defined
+
+- name: Delete Matrix namespace
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: Namespace
+    name: 'matrix'
+  failed_when: false
+
+- name: Delete RocketChat namespace
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: Namespace
+    name: 'rocketchat'
+  failed_when: false
+
+- name: Delete Filestash namespace
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: Namespace
+    name: 'filestash'
+  failed_when: false
+
+- name: Delete Webapp namespace
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: Namespace
+    name: 'webapp'
+  failed_when: false
+
+- name: Remove User Workspaces
+  ansible.builtin.include_tasks: remove_user_devworkspaces.yaml
+
+- name: Uninstall DevSpaces
+  ansible.builtin.include_tasks: remove_devspaces.yaml
+  vars:
+    operators_project: 'openshift-operators'
+    che_project: "devspaces"
+
+- name: Delete namespace userX-devspaces
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: Namespace
+    name: 'user{{ item }}-devspaces'
+  loop: "{{ range(1, (num_users | int) + 1) | list }}"
+  failed_when: false
+
+- name: Remove workload tasks complete
+  ansible.builtin.debug:
+    msg: "Remove workload tasks completed successfully."

@@ -1,0 +1,58 @@
+---
+- name: Evaluate {{ operators_project }} namespace if not exists
+  kubernetes.core.k8s:
+    api_version: v1
+    kind: Namespace
+    name: '{{ operators_project }}'
+    state: present
+
+- name: Evaluate OpenShift Dev Spaces Subscription
+  kubernetes.core.k8s:
+    state: present
+    resource_definition: "{{ lookup('template', 'devspaces-subscription.yaml.j2') }}"
+
+- name: Wait until InstallPlan is available
+  kubernetes.core.k8s_info:
+    api_version: operators.coreos.com/v1alpha1
+    kind: Subscription
+    namespace: "{{ operators_project }}"
+    name: devspaces
+  register: r_devspaces_subscription
+  retries: 30
+  delay: 10
+  until:
+    - r_devspaces_subscription.resources[0].status.installplan.name is defined
+
+- name: Approve InstallPlan
+  kubernetes.core.k8s_json_patch:
+    api_version: operators.coreos.com/v1alpha1
+    kind: InstallPlan
+    name: "{{ r_devspaces_subscription.resources[0].status.installplan.name }}"
+    namespace: "{{ operators_project }}"
+    patch:
+      - op: replace
+        path: /spec/approved
+        value: true
+
+- name: Wait until devspaces-operator is up
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Deployment
+    name: devspaces-operator
+    namespace: '{{ operators_project }}'
+  register: r_devspaces_deployment
+  until: r_devspaces_deployment | json_query('resources[*].status.readyReplicas') | unique == [1]
+  retries: 10
+  delay: 30
+
+- name: Evaluate {{ che_project }} namespace if not exists
+  kubernetes.core.k8s:
+    api_version: v1
+    kind: Namespace
+    name: '{{ che_project }}'
+    state: present
+
+- name: Evaluate OpenShift Dev Spaces Cluster
+  kubernetes.core.k8s:
+    state: present
+    resource_definition: "{{ lookup('template', 'devspaces-cluster.yaml.j2') }}"

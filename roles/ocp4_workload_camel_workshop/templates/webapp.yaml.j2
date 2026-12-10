@@ -1,0 +1,36 @@
+apiVersion: "integreatly.org/v1alpha1"
+kind: "WebApp"
+metadata:
+  name: "{{ ocp4_workload_camel_workshop_webapp_client_id }}"
+  namespace: "{{ webapp_namespace }}"
+  labels:
+    app: "{{ ocp4_workload_camel_workshop_webapp_client_id }}"
+spec:
+  app_label: "{{ ocp4_workload_camel_workshop_webapp_client_id }}"
+  template:
+    path: "{{ ocp4_workload_camel_workshop_webapp_operator_template_path }}"
+    parameters:
+      OPENSHIFT_OAUTHCLIENT_ID: "{{ ocp4_workload_camel_workshop_webapp_client_id }}"
+      OPENSHIFT_OAUTH_HOST: "oauth-openshift.{{ openshift_cluster_ingress_domain }}"
+      OPENSHIFT_HOST: "console-openshift-console.{{ openshift_cluster_ingress_domain }}"
+      INSTALLED_SERVICES: |-
+        {
+          "3scale":{ 
+              "Host":"https://3scale-admin.{{ openshift_cluster_ingress_domain }}",
+              "Version":"2.11.0.GA"
+          },
+          "codeready":{ 
+              "Host":"http://codeready-che.{{ openshift_cluster_ingress_domain }}",
+              "Version":"2.0.0"
+          },
+
+          "Bruno": {
+              "Attributes": {
+                  "bruno-test": "my test value"
+              }
+          }
+        }
+      OPENSHIFT_VERSION: "4"
+{% if ocp4_workload_camel_workshop_webapp_walkthrough_locations is defined  %}
+      WALKTHROUGH_LOCATIONS: "{{ ocp4_workload_camel_workshop_webapp_walkthrough_locations|join(',') }}"
+{% endif %}

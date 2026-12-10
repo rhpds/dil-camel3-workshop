@@ -1,0 +1,35 @@
+---
+# openshift_cluster_ingress_domain, openshift_console_url and openshift_api_url
+# are injected by the openshift-workloads deployer for the current cluster.
+
+- name: Detect if num_users is already defined
+  ansible.builtin.set_fact:
+    _ocp4_workload_camel_workshop_num_users_needs_detection: true
+  when: num_users is not defined
+
+- name: Get htpasswd secret (only if num_users is undefined)
+  kubernetes.core.k8s_info:
+    kind: Secret
+    name: htpasswd
+    namespace: openshift-config
+  register: htpasswd_secret
+  when: _ocp4_workload_camel_workshop_num_users_needs_detection | default(false)
+
+- name: Decode htpasswd secret and count users
+  ansible.builtin.set_fact:
+    num_users: >-
+      {{ htpasswd_secret.resources[0].data.htpasswd | b64decode | regex_findall('user') | length }}
+  when: _ocp4_workload_camel_workshop_num_users_needs_detection | default(false)
+
+- name: Create usernames variable
+  ansible.builtin.set_fact:
+    users: "{{ users | default([]) + ['user' + item | string] }}"
+  loop: "{{ range(1, ((num_users | int) + 1)) | list }}"
+
+- name: Show cluster facts
+  ansible.builtin.debug:
+    msg:
+      - "Number of users: {{ num_users }}"
+      - "API URL: {{ openshift_api_url }}"
+      - "Console URL: {{ openshift_console_url }}"
+      - "Ingress domain: {{ openshift_cluster_ingress_domain }}"

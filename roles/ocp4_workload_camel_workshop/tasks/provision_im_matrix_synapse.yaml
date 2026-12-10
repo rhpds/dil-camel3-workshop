@@ -1,0 +1,96 @@
+---
+- name: Evaluate {{ matrix_synapse_namespace }} namespace if not exists
+  kubernetes.core.k8s:
+    api_version: v1
+    kind: Namespace
+    name: '{{ matrix_synapse_namespace }}'
+    state: present
+
+- name: Create Matrix resources
+  kubernetes.core.k8s:
+    state: present
+    namespace: '{{ matrix_synapse_namespace }}'
+    resource_definition: "{{ lookup('template', 'im_matrix_synapse.yaml.j2') }}"
+
+- name: Wait for the synapse pod to be running
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Pod
+    namespace: "{{ matrix_synapse_namespace }}"
+    label_selectors:
+      - app=synapse
+  register: r_synapse_pods
+  until:
+    - r_synapse_pods.resources | length > 0
+    - r_synapse_pods.resources[0].status.phase | default('') == 'Running'
+  retries: 30
+  delay: 10
+
+- name: Set synapse pod name
+  ansible.builtin.set_fact:
+    _ocp4_workload_camel_workshop_synapse_pod: "{{ r_synapse_pods.resources[0].metadata.name }}"
+
+- name: Wait for Synapse health endpoint
+  ansible.builtin.uri:
+    url: "https://synapse-matrix.{{ openshift_cluster_ingress_domain }}/_matrix/client/versions"
+    method: GET
+    status_code: 200
+  register: r_synapse_health
+  until: r_synapse_health.status == 200
+  retries: 30
+  delay: 10
+
+- name: Create Synapse Admin
+  kubernetes.core.k8s_exec:
+    namespace: "{{ matrix_synapse_namespace }}"
+    pod: "{{ _ocp4_workload_camel_workshop_synapse_pod }}"
+    command: register_new_matrix_user -u admin -p admin -a -c /data/config/homeserver.yaml
+  register: r_synapse_admin
+  failed_when: false
+
+- name: Create Matrix Users
+  kubernetes.core.k8s_exec:
+    namespace: "{{ matrix_synapse_namespace }}"
+    pod: "{{ _ocp4_workload_camel_workshop_synapse_pod }}"
+    command: register_new_matrix_user -u {{ item.name }} -p {{ item.password }} --no-admin -c /data/config/homeserver.yaml
+  loop: "{{ im_users }}"
+  failed_when: false
+
+- name: Define Matrix rooms variable
+  ansible.builtin.set_fact:
+    rooms: "{{ rooms | default([]) + ['room' + item | string] }}"
+  loop: "{{ range(1, (num_users | int) + 1) | list }}"
+
+- name: Get Matrix Admin token
+  ansible.builtin.uri:
+    url: "https://synapse-matrix.{{ openshift_cluster_ingress_domain }}/_matrix/client/r0/login"
+    method: POST
+    body_format: json
+    body:
+      type: "m.login.password"
+      user: "admin"
+      password: "admin"
+    status_code: 200
+  register: r_synapse_admin_login
+
+- name: Create Matrix Rooms
+  ansible.builtin.uri:
+    url: "https://synapse-matrix.{{ openshift_cluster_ingress_domain }}/_matrix/client/v3/createRoom"
+    method: POST
+    body_format: json
+    headers:
+      Authorization: "Bearer {{ r_synapse_admin_login.json.access_token }}"
+    body:
+      creation_content:
+        m.federate: false
+      name: "{{ item }}"
+      preset: "private_chat"
+      room_alias_name: "{{ item }}"
+      invite:
+        - "@{{ users[idx] }}:rhintegration.demo"
+    status_code: 200
+  loop: "{{ rooms }}"
+  loop_control:
+    index_var: idx
+  register: r_matrix_rooms
+  failed_when: false

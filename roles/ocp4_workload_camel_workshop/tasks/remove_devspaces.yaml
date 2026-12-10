@@ -1,0 +1,52 @@
+---
+- name: Collect all CheCluster instances
+  kubernetes.core.k8s_info:
+    api_version: org.eclipse.che/v2
+    kind: CheCluster
+  register: r_checlusters
+  failed_when: false
+
+- name: Delete CheCluster instances
+  kubernetes.core.k8s:
+    state: absent
+    api_version: org.eclipse.che/v2
+    kind: CheCluster
+    name: '{{ item.metadata.name }}'
+    namespace: '{{ item.metadata.namespace }}'
+  loop: '{{ r_checlusters.resources | default([]) }}'
+  failed_when: false
+
+- name: Delete DevSpaces subscription
+  kubernetes.core.k8s:
+    state: absent
+    api_version: operators.coreos.com/v1alpha1
+    kind: Subscription
+    name: devspaces
+    namespace: '{{ operators_project }}'
+  failed_when: false
+
+- name: Get DevSpaces CSV name
+  kubernetes.core.k8s_info:
+    api_version: operators.coreos.com/v1alpha1
+    kind: ClusterServiceVersion
+    namespace: "{{ operators_project }}"
+  register: r_devspaces_csvs
+  failed_when: false
+
+- name: Delete DevSpaces Operator
+  kubernetes.core.k8s:
+    state: absent
+    api_version: operators.coreos.com/v1alpha1
+    kind: ClusterServiceVersion
+    name: "{{ (r_devspaces_csvs.resources | default([]) | selectattr('metadata.name', 'search', 'devspacesoperator') | list | first).metadata.name }}"
+    namespace: '{{ operators_project }}'
+  when: r_devspaces_csvs.resources | default([]) | selectattr('metadata.name', 'search', 'devspacesoperator') | list | length > 0
+  failed_when: false
+
+- name: Delete CHE namespace
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: Namespace
+    name: '{{ che_project }}'
+  failed_when: false

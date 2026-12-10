@@ -1,0 +1,61 @@
+---
+- name: Load cluster facts and user list
+  ansible.builtin.include_tasks: workload_init.yaml
+
+- name: Load IM credentials
+  ansible.builtin.include_tasks: load_im_credentials.yaml
+  vars:
+    webapp_namespace: "webapp"
+
+- name: Provision OpenShift DevSpaces
+  ansible.builtin.include_tasks: provision_devspaces.yaml
+  vars:
+    operators_project: "openshift-operators"
+    snapshot_operator_project: "openshift-marketplace"
+    che_project: "devspaces"
+
+- name: Provision users workload
+  ansible.builtin.include_tasks: provision_users_workload.yaml
+  vars:
+    che_project: "devspaces"
+
+- name: Provision Streams and workload
+  ansible.builtin.include_tasks: provision_streams.yaml
+  vars:
+    operators_project: "openshift-operators"
+    snapshot_operator_project: "openshift-marketplace"
+
+- name: Provision filestash S3 viewer
+  ansible.builtin.include_tasks: provision_filestash.yaml
+
+- name: Provision Matrix Synapse Homeserver
+  ansible.builtin.include_tasks: provision_im_matrix_synapse.yaml
+  vars:
+    matrix_synapse_namespace: "matrix"
+
+- name: Provision Matrix Element Web
+  kubernetes.core.k8s:
+    state: present
+    resource_definition: "{{ lookup('template', 'im_matrix_element_web.yaml.j2') }}"
+  vars:
+    matrix_synapse_namespace: "matrix"
+
+# Needs to be provisioned after DevSpaces to configure webhooks
+- name: Provision Rocket Chat
+  ansible.builtin.include_tasks: provision_im_rocketchat.yaml
+  vars:
+    rocketchat_namespace: "rocketchat"
+
+- name: Provision IM credentials
+  ansible.builtin.include_tasks: provision_im_credentials.yaml
+
+- name: Evaluate Docs
+  ansible.builtin.include_tasks: main_docs.yaml
+
+- name: Report workshop user information
+  agnosticd.core.agnosticd_user_info:
+    msg: >-
+      Camel workshop provisioned.
+      Workshop web app: https://tutorial-web-app-webapp.{{ openshift_cluster_ingress_domain }}
+    data:
+      camel_workshop_webapp_url: "https://tutorial-web-app-webapp.{{ openshift_cluster_ingress_domain }}"

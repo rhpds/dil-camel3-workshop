@@ -1,0 +1,222 @@
+---
+- name: Evaluate {{ rocketchat_namespace }} namespace if not exists
+  kubernetes.core.k8s:
+    api_version: v1
+    kind: Namespace
+    name: '{{ rocketchat_namespace }}'
+    state: present
+
+- name: Create Mongo DB resources
+  kubernetes.core.k8s:
+    state: present
+    resource_definition: "{{ lookup('template', 'im_rocketchat-db.yaml.j2') }}"
+
+- name: Wait for Mongo DB Pod readiness
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Pod
+    namespace: "{{ rocketchat_namespace }}"
+    label_selectors:
+      - name=mongodb
+  register: r_rocketchat_db_pods
+  until:
+    - r_rocketchat_db_pods.resources | length > 0
+    - r_rocketchat_db_pods.resources[0].status.containerStatuses[0].ready | default(false) == true
+  retries: 30
+  delay: 10
+
+- name: Create RocketChat resources
+  kubernetes.core.k8s:
+    state: present
+    resource_definition: "{{ lookup('template', 'im_rocketchat.yaml.j2') }}"
+
+- name: Wait for RocketChat Pod readiness
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Pod
+    namespace: "{{ rocketchat_namespace }}"
+    label_selectors:
+      - name=rocketchat
+  register: r_rocketchat_pods
+  until:
+    - r_rocketchat_pods.resources | length > 0
+    - r_rocketchat_pods.resources[0].status.containerStatuses[0].ready | default(false) == true
+  retries: 30
+  delay: 10
+
+- name: Create RocketChat Admin
+  ansible.builtin.uri:
+    url: https://rocketchat-rocketchat.{{ openshift_cluster_ingress_domain }}/api/v1/users.register
+    method: POST
+    body_format: json
+    headers:
+      accept: json
+    body:
+      name: rcadmin
+      pass: camel
+      email: rcadmin@camel
+      username: rcadmin
+    status_code: 200
+  register: r_rocketchat_admin
+  until: r_rocketchat_admin.status is defined and r_rocketchat_admin.status == 200
+  retries: 30
+  delay: 10
+  failed_when: false
+
+- name: RocketChat Admin Login
+  ansible.builtin.uri:
+    url: https://rocketchat-rocketchat.{{ openshift_cluster_ingress_domain }}/api/v1/login
+    method: POST
+    body_format: json
+    headers:
+      accept: json
+    body:
+      user: rcadmin
+      password: camel
+    return_content: true
+  register: r_rocketchat_admin_login
+
+# Need to disable rate limiter in order to obtain user credentials
+# the 2FA code is obtained from running (printf "%s" camel | openssl dgst -sha256 -binary | xxd -p -c 256)
+- name: Disable RC API Rate Limiter
+  ansible.builtin.uri:
+    url: https://rocketchat-rocketchat.{{ openshift_cluster_ingress_domain }}/api/v1/settings/API_Enable_Rate_Limiter
+    method: POST
+    body_format: json
+    headers:
+      accept: json
+      X-User-Id: "{{ r_rocketchat_admin_login.json.data.userId }}"
+      X-Auth-Token: "{{ r_rocketchat_admin_login.json.data.authToken }}"
+      X-2fa-method: password
+      X-2fa-code: 4812585e944994cb91cae8b4d8d87a155e6b1a165d8bdf5ab75752c4f04b9724
+    body:
+      value: false
+    return_content: true
+  register: r_rocketchat_disable_rate_limiter
+  failed_when: false
+
+- name: Create RocketChat Users
+  ansible.builtin.uri:
+    url: https://rocketchat-rocketchat.{{ openshift_cluster_ingress_domain }}/api/v1/users.create
+    method: POST
+    body_format: json
+    headers:
+      accept: json
+      X-User-Id: "{{ r_rocketchat_admin_login.json.data.userId }}"
+      X-Auth-Token: "{{ r_rocketchat_admin_login.json.data.authToken }}"
+    body:
+      name: "{{ item.name }}"
+      email: "{{ item.name }}@user.tld"
+      username: "{{ item.name }}"
+      password: "{{ item.password }}"
+    return_content: true
+  register: r_rocketchat_users
+  loop: "{{ im_users }}"
+  failed_when: false
+
+- name: Create RocketChat Channels
+  ansible.builtin.uri:
+    url: https://rocketchat-rocketchat.{{ openshift_cluster_ingress_domain }}/api/v1/groups.create
+    method: POST
+    body_format: json
+    headers:
+      accept: json
+      X-User-Id: "{{ r_rocketchat_admin_login.json.data.userId }}"
+      X-Auth-Token: "{{ r_rocketchat_admin_login.json.data.authToken }}"
+    body:
+      name: "room{{ idx + 1 }}"
+      members:
+        - "{{ item }}"
+    return_content: true
+  register: r_rocketchat_channels
+  loop: "{{ users }}"
+  loop_control:
+    index_var: idx
+  failed_when: false
+
+- name: Get workspace services for each user
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: Service
+    namespace: "{{ item }}-devspaces"
+  loop: "{{ users }}"
+  register: r_user_services
+
+- name: Collect the user workspace service URLs
+  vars:
+    _workspace_svc: >-
+      {{ (item.resources | selectattr('metadata.name', 'search', 'workspace')
+      | list | first).metadata.name }}
+  ansible.builtin.set_fact:
+    user_services_url_list: >-
+      {{ user_services_url_list | default([])
+      + [{'user': item.item, 'url': _workspace_svc ~ '.' ~ item.item ~ '-devspaces.svc.cluster.local'}] }}
+  loop: "{{ r_user_services.results }}"
+  when: item.resources | selectattr('metadata.name', 'search', 'workspace') | list | length > 0
+
+- name: Create Webhooks for RocketChat to Matrix integrations
+  ansible.builtin.uri:
+    url: https://rocketchat-rocketchat.{{ openshift_cluster_ingress_domain }}/api/v1/integrations.create
+    method: POST
+    body_format: json
+    headers:
+      accept: json
+      X-User-Id: "{{ r_rocketchat_admin_login.json.data.userId }}"
+      X-Auth-Token: "{{ r_rocketchat_admin_login.json.data.authToken }}"
+    body:
+      type: "webhook-outgoing"
+      name: "Room {{ idx + 1 }} webhooks for {{ item.user }}"
+      event: "sendMessage"
+      enabled: true
+      channel: "#room{{ idx + 1 }}"
+      username: "{{ item.user }}"
+      urls:
+        - "http://r2m.{{ item.user }}-devspaces.svc:80/webhook"
+        - "http://r2k.{{ item.user }}-devspaces.svc:80/webhook"
+        - "http://{{ item.url }}:8080/webhook"
+      scriptEnabled: true
+      script: "class Script {process_outgoing_response({ request, response }){return false;}}"
+    return_content: true
+  register: r_rocketchat_webhooks
+  loop: "{{ user_services_url_list | default([]) }}"
+  loop_control:
+    index_var: idx
+  failed_when: false
+
+- name: Call RocketChat API to get user credentials
+  ansible.builtin.uri:
+    url: "https://rocketchat-rocketchat.{{ openshift_cluster_ingress_domain }}/api/v1/login"
+    method: POST
+    body_format: json
+    body:
+      user: "{{ item.name }}"
+      password: "{{ item.password }}"
+    status_code: 200
+    return_content: true
+  register: r_rocketchat_user_creds
+  loop: "{{ im_users }}"
+  failed_when: false
+
+- name: Set variable with RocketChat credentials
+  ansible.builtin.set_fact:
+    rc_users_with_tokens: >-
+      {{ rc_users_with_tokens
+      | default([]) + [{'name': item.json.data.me.name, 'userid': item.json.data.userId, 'token': item.json.data.authToken}] }}
+  loop: "{{ r_rocketchat_user_creds.results }}"
+  when:
+    - r_rocketchat_user_creds.results is defined
+    - item.json is defined
+
+- name: Create Secret for RocketChat
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: im-credentials
+        namespace: "{{ rocketchat_namespace }}"
+      type: Opaque
+      stringData:
+        rocketchat.json: |
+          {{ (rc_users_with_tokens | default([])) | to_json(indent=2) }}

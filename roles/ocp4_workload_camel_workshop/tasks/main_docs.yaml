@@ -1,0 +1,26 @@
+---
+# ------------------------------
+# DOCS
+# ------------------------------
+
+- name: Provision Solution Explorer
+  ansible.builtin.include_tasks: provision_webapp.yaml
+  vars:
+    webapp_namespace: "webapp"
+    snapshot_operator_project: "openshift-marketplace"
+
+- name: Delete the previously executed Job
+  kubernetes.core.k8s:
+    state: absent
+    api_version: batch/v1
+    kind: Job
+    name: camel-jbang-job
+    namespace: webapp
+
+- name: Provision Camel DocServer System
+  kubernetes.core.k8s:
+    state: present
+    namespace: webapp
+    resource_definition: "{{ lookup('template', 'camel-docserver.yaml.j2') }}"
+  vars:
+    webapp_namespace: webapp
